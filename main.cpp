@@ -2,8 +2,14 @@
 
 #include "lib/arg_parser.hpp"
 
-using argument_parser::ArgParser;
-
 int main() {
-    // ArgParser parser("optimizations");
+    parsing::ArgParser parser("optimizations.exe");
+
+    parser.AddStringArgument('i', "input");
+    parser.AddStringArgument('o', "output");
+    parser.AddStringArgument("coef");
+    parser.AddStringArgument("schedule");
+    parser.AddStringArgument("chunk_size");
+
+    
 }

@@ -1,1 +1,1 @@
-add_library(arg_parser INTERFACE arg_parser.hpp)
+add_library(arg_parser arg_parser.cpp)

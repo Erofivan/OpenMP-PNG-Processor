@@ -1,6 +1,6 @@
 #include "arg_parser.hpp"
 
-namespace argument_parser {
+namespace parsing {
 
 std::queue<std::pair<std::string, size_t>> positional_queue;
 
@@ -743,4 +743,4 @@ bool ArgParser::StartsWith(char ch1, char ch2) {
     return ch1 == ch2;
 }
 
-} // end namespace argument_parser
+} // end namespace parsing

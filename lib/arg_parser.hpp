@@ -13,7 +13,7 @@
 #include <sstream>              
 #include <typeinfo>
 
-namespace argument_parser {
+namespace parsing {
 
 extern std::queue<std::pair<std::string, size_t>> positional_queue; // Queue for keeping track of the positional arguments.
 
@@ -207,6 +207,6 @@ private:
     bool StartsWith(char ch1, char ch2);
 }; // class ArgParser
 
-} // namespace argument_parser
+} // namespace parsing
 
 #endif
