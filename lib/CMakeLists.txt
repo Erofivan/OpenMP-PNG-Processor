@@ -1,0 +1,1 @@
+add_library(arg_parser INTERFACE arg_parser.hpp)
