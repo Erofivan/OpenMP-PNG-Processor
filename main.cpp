@@ -28,9 +28,9 @@
 
 // Represents an image with its properties and pixel data.
 struct Image {
-    int width = 0;     // Image width in pixels.
-    int height = 0;    // Image height in pixels.
-    int channels = 0;  // Number of color channels: 1 for P5 (grayscale), 3 for P6 (RGB).
+    size_t width = 0;     // Image width in pixels.
+    size_t height = 0;    // Image height in pixels.
+    size_t channels = 0;  // Number of color channels: 1 for P5 (grayscale), 3 for P6 (RGB).
     std::vector<unsigned char> data;  // Raw pixel data, stored row by row.
 };
 
@@ -73,8 +73,8 @@ static void ReadPnm(const std::string& path, Image& img) {
     // Calculate the total size of the pixel data and read it into the vector.
     size_t data_size = static_cast<size_t>(img.width) * img.height * img.channels;
     img.data.resize(data_size);
-    in.read(reinterpret_cast<char*>(img.data.data()), data_size);
-    
+    in.read(reinterpret_cast<char*>(img.data.data()), static_cast<long long>(data_size));
+
     // Verify that the expected amount of data was read.
     if (static_cast<size_t>(in.gcount()) != data_size) {
         throw std::runtime_error("Unexpected EOF while reading image data");
@@ -93,9 +93,9 @@ static void WritePnm(const std::string& path, const Image& img) {
     // Write the appropriate PNM header based on the number of channels.
     out << (img.channels == 1 ? "P5\n" : "P6\n");
     out << img.width << " " << img.height << "\n255\n";
-    
+
     // Write the raw pixel data.
-    out.write(reinterpret_cast<const char*>(img.data.data()), img.data.size());
+    out.write(reinterpret_cast<const char*>(img.data.data()), static_cast<long long>(img.data.size()));
     if (!out) {
         throw std::runtime_error("Failed to write image data");
     }
@@ -115,43 +115,63 @@ static void ComputeHistograms(const Image& img,
                               std::vector<uint64_t>& hist_b) {
     const size_t num_pixels = static_cast<size_t>(img.width) * img.height;
 
-    if (img.channels == 1) { // Grayscale image
+    if (img.channels == 1) {  // Grayscale image
         hist_r.assign(256, 0);
-#pragma omp parallel
+        // OpenMP directive to create a parallel region.
+        // The code within this {...} block will be executed by multiple threads simultaneously.
+        #pragma omp parallel
         {
-            // Each thread gets its own private histogram.
+            // Each thread has its own (private) histogram.
+            // This is done to avoid a race condition,
+            // where multiple threads try to modify the same data simultaneously.
             std::vector<uint64_t> local_hist(256, 0);
-            // The loop is parallelized; `schedule(runtime)` uses the schedule
-            // set by command-line args. `nowait` allows threads to proceed
-            // to the critical section without waiting for all threads to finish the loop.
-#pragma omp for schedule(runtime) nowait
+
+            // OpenMP directive to distribute loop iterations among threads.
+            // schedule(runtime) means that the distribution strategy (static/dynamic)
+            // is determined at runtime, providing flexibility.
+            // nowait removes the implicit barrier at the end of the loop. Threads that have finished
+            // their part of the work can immediately proceed to the critical section.
+            #pragma omp for schedule(runtime) nowait
             for (size_t i = 0; i < num_pixels; ++i) {
                 local_hist[img.data[i]]++;
             }
-            // A critical section ensures that only one thread at a time
-            // updates the global histogram, preventing data races.
-#pragma omp critical
+            // OpenMP directive defining a critical section.
+            // Only one thread can execute the code inside this block at any given time.
+            // This is necessary to safely merge the local histograms into the global one,
+            // preventing data corruption from simultaneous writes.
+            #pragma omp critical
             {
                 for (int i = 0; i < 256; ++i) {
                     hist_r[i] += local_hist[i];
                 }
             }
         }
-    } else { // RGB image
+    } else {  // RGB image
         hist_r.assign(256, 0);
         hist_g.assign(256, 0);
         hist_b.assign(256, 0);
-#pragma omp parallel
+        // Create a parallel region for multithreaded processing.
+        #pragma omp parallel
         {
-            // Each thread gets private histograms for each color channel.
+            // Each thread has its own private histograms for each color channel,
+            // to avoid a race condition during counting.
             std::vector<uint64_t> local_r(256, 0), local_g(256, 0), local_b(256, 0);
-#pragma omp for schedule(runtime) nowait
+            
+            // Distribute the pixel processing loop iterations among threads.
+            // schedule(runtime) allows configuring the schedule at runtime.
+            // nowait allows threads not to wait for each other after the loop, speeding up
+            // the transition to the results merging stage.
+            #pragma omp for schedule(runtime) nowait
             for (size_t i = 0; i < num_pixels; ++i) {
                 local_r[img.data[i * 3 + 0]]++;
                 local_g[img.data[i * 3 + 1]]++;
                 local_b[img.data[i * 3 + 2]]++;
             }
-#pragma omp critical
+            
+            // A critical section for the safe merging of local results
+            // into the global histograms. It ensures that only one thread
+            // updates the shared data at a time, preventing conflicts.
+            #pragma omp critical
             {
                 for (int i = 0; i < 256; ++i) {
                     hist_r[i] += local_r[i];
@@ -199,7 +219,7 @@ static void FindChannelBounds(const std::vector<uint64_t>& hist,
 // @param chunk_size The size of chunks for loop iterations.
 static void SetOmpSchedule(const std::string& schedule_kind, int chunk_size) {
     if (schedule_kind.empty()) {
-        return; // No schedule specified, use OpenMP defaults.
+        return;  // No schedule specified, use OpenMP defaults.
     }
 
     omp_sched_t kind;
@@ -210,7 +230,7 @@ static void SetOmpSchedule(const std::string& schedule_kind, int chunk_size) {
     } else {
         throw std::runtime_error("Schedule must be 'static' or 'dynamic'");
     }
-    
+
     // Set the schedule and chunk size. If chunk_size is 0, OpenMP will use
     // its default chunking behavior for the chosen schedule.
     omp_set_schedule(kind, chunk_size);
@@ -235,7 +255,7 @@ int main(int argc, char** argv) {
         auto input_path = parser.GetStringValue("input");
         auto output_path = parser.GetStringValue("output");
         auto coef_str = parser.GetStringValue("coef");
-        
+
         if (input_path.empty() || output_path.empty() || coef_str.empty()) {
             std::cerr << "Error: --input, --output, and --coef are required.\n";
             return 1;
@@ -248,19 +268,28 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        // Parse schedule and chunk_size.
-        auto schedule_kind = parser.GetStringValue("schedule");
-        auto chunk_size_str = parser.GetStringValue("chunk_size");
-        int chunk_size = 0;
-        if (!chunk_size_str.empty()) {
-            chunk_size = std::stoi(chunk_size_str);
-            if (chunk_size < 0) {
-                std::cerr << "Error: --chunk_size must be non-negative.\n";
-                return 1;
+        // Handle schedule settings: prioritize compile-time macros over command-line args.
+        #ifdef SCHEDULE_KIND
+            // If compiled with macros, use them and ignore command-line arguments for schedule.
+            #define QUOTE(name) #name
+            #define STR(macro) QUOTE(macro)
+            std::string schedule_kind_str = STR(SCHEDULE_KIND);
+            int chunk_size_val = SCHEDULE_CHUNK_SIZE;
+            SetOmpSchedule(schedule_kind_str, chunk_size_val);
+        #else
+            // Otherwise, use command-line arguments.
+            auto schedule_kind = parser.GetStringValue("schedule");
+            auto chunk_size_str = parser.GetStringValue("chunk_size");
+            int chunk_size = 0;
+            if (!chunk_size_str.empty()) {
+                chunk_size = std::stoi(chunk_size_str);
+                if (chunk_size < 0) {
+                    std::cerr << "Error: --chunk_size must be non-negative.\n";
+                    return 1;
+                }
             }
-        }
-        
-        SetOmpSchedule(schedule_kind, chunk_size);
+            SetOmpSchedule(schedule_kind, chunk_size);
+        #endif
 
         Image img;
         ReadPnm(input_path, img);
@@ -269,15 +298,17 @@ int main(int argc, char** argv) {
         double t0 = omp_get_wtime();
 
         // Determine the actual number of threads used in the parallel region.
-        int threads_used = 1;
-#pragma omp parallel
+        int threads_used = 0;
+        #pragma omp parallel
         {
-#pragma omp single
-            threads_used = omp_get_num_threads();
+            #pragma omp single
+            {
+                threads_used = omp_get_num_threads();
+            }
         }
 
         const size_t num_pixels = static_cast<size_t>(img.width) * img.height;
-        if (num_pixels == 0) { // Handle empty images.
+        if (num_pixels == 0) {  // Handle empty images.
             WritePnm(output_path, img);
             double t1 = omp_get_wtime();
             std::printf("Time (%i threads): %lg\n", threads_used, (t1 - t0) * 1000.0);
@@ -288,7 +319,7 @@ int main(int argc, char** argv) {
         ComputeHistograms(img, hist_r, hist_g, hist_b);
 
         // Calculate the number of pixels to ignore at both ends of the histogram.
-        const uint64_t ignore_count = static_cast<uint64_t>(coef * num_pixels);
+        const uint64_t ignore_count = static_cast<uint64_t>(coef * static_cast<double>(num_pixels));
 
         int min_val = 0, max_val = 255;
         if (img.channels == 1) {
@@ -303,7 +334,7 @@ int main(int argc, char** argv) {
             min_val = std::min({r_lo, g_lo, b_lo});
             max_val = std::max({r_hi, g_hi, b_hi});
         }
-        
+
         // If the effective range is empty (e.g., a single-color image),
         // there is nothing to do.
         if (min_val >= max_val) {
@@ -319,9 +350,9 @@ int main(int argc, char** argv) {
         double scale = 255.0 / (max_val - min_val);
         for (int v = 0; v < 256; ++v) {
             if (v <= min_val) {
-                lut[v] = 0; // Clamp values below the lower bound to 0.
+                lut[v] = 0;  // Clamp values below the lower bound to 0.
             } else if (v >= max_val) {
-                lut[v] = 255; // Clamp values above the upper bound to 255.
+                lut[v] = 255;  // Clamp values above the upper bound to 255.
             } else {
                 // Linearly stretch the value to the full [0, 255] range.
                 // Add 0.5 for proper rounding before casting to unsigned char.
@@ -330,7 +361,10 @@ int main(int argc, char** argv) {
         }
 
         // Apply the LUT to every pixel in the image, in parallel.
-#pragma omp parallel for schedule(runtime)
+        // 'parallel for' is a combined directive that creates a parallel
+        // region and immediately distributes the loop iterations. Since the transformation
+        // of each pixel is independent, this is an ideal task for parallelization.
+        #pragma omp parallel for schedule(runtime)
         for (size_t i = 0; i < img.data.size(); ++i) {
             img.data[i] = lut[img.data[i]];
         }
