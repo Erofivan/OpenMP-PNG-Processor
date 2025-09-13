@@ -4,7 +4,7 @@
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -23,13 +23,14 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <algorithm> // For std::min/max
 
 #include "lib/arg_parser.hpp"
 
 // Represents an image with its properties and pixel data.
 struct Image {
-    size_t width = 0;     // Image width in pixels.
-    size_t height = 0;    // Image height in pixels.
+    size_t width = 0;   // Image width in pixels.
+    size_t height = 0;  // Image height in pixels.
     size_t channels = 0;  // Number of color channels: 1 for P5 (grayscale), 3 for P6 (RGB).
     std::vector<unsigned char> data;  // Raw pixel data, stored row by row.
 };
@@ -110,9 +111,9 @@ static void WritePnm(const std::string& path, const Image& img) {
 // @param hist_g The global histogram for the green channel.
 // @param hist_b The global histogram for the blue channel.
 static void ComputeHistograms(const Image& img,
-                              std::vector<uint64_t>& hist_r,
-                              std::vector<uint64_t>& hist_g,
-                              std::vector<uint64_t>& hist_b) {
+                                  std::vector<uint64_t>& hist_r,
+                                  std::vector<uint64_t>& hist_g,
+                                  std::vector<uint64_t>& hist_b) {
     const size_t num_pixels = static_cast<size_t>(img.width) * img.height;
 
     if (img.channels == 1) {  // Grayscale image
@@ -190,7 +191,7 @@ static void ComputeHistograms(const Image& img,
 // @param lo A reference to store the calculated lower bound.
 // @param hi A reference to store the calculated upper bound.
 static void FindChannelBounds(const std::vector<uint64_t>& hist,
-                              uint64_t ignore_count, int& lo, int& hi) {
+                                  uint64_t ignore_count, int& lo, int& hi) {
     // Find the lower bound by iterating from the darkest value (0).
     uint64_t current_sum = 0;
     lo = 0;
@@ -239,6 +240,18 @@ static void SetOmpSchedule(const std::string& schedule_kind, int chunk_size) {
 // Main entry point of the program.
 int main(int argc, char** argv) {
     try {
+        bool no_omp_present = false;
+        std::vector<char*> filtered_argv;
+        for (int i = 0; i < argc; ++i) {
+            if (std::strcmp(argv[i], "--no-omp") == 0) {
+                no_omp_present = true;
+            } else {
+                filtered_argv.push_back(argv[i]);
+            }
+        }
+        int filtered_argc = static_cast<int>(filtered_argv.size());
+        char** filtered_argv_ptr = filtered_argv.data();
+
         // Setup and parse command-line arguments.
         parsing::ArgParser parser("contrast_enhancer");
         parser.AddStringArgument('i', "input", "path to input PNM file");
@@ -246,11 +259,45 @@ int main(int argc, char** argv) {
         parser.AddStringArgument('c', "coef", "fraction of pixels to ignore [0.0, 0.5)");
         parser.AddStringArgument('s', "schedule", "OpenMP schedule (static/dynamic)");
         parser.AddStringArgument('z', "chunk_size", "OpenMP chunk size (>= 0)");
+        
+        // Add argument for controlling OpenMP threads.
+        // The --no-omp flag is handled manually above to avoid parser issues.
+        parser.AddStringArgument('m', "omp-threads", "Number of threads ('default' or a positive integer)");
 
-        if (!parser.Parse(argc, argv)) {
+        if (!parser.Parse(filtered_argc, filtered_argv_ptr)) {
             std::cerr << "Argument parsing failed. Use --help for details.\n";
             return 1;
         }
+
+        auto omp_threads_str = parser.GetStringValue("omp-threads");
+
+        // --- Threading configuration based on flags ---
+        if (no_omp_present && !omp_threads_str.empty()) {
+            std::cerr << "Error: --no-omp and --omp-threads cannot be used together.\n";
+            return 1;
+        }
+
+        if (no_omp_present) {
+            omp_set_num_threads(1);
+        } else if (!omp_threads_str.empty()) {
+            if (omp_threads_str == "default") {
+                // Default behavior, do nothing special.
+            } else {
+                try {
+                    int num_threads = std::stoi(omp_threads_str);
+                    if (num_threads <= 0) {
+                        std::cerr << "Error: --omp-threads value must be a positive integer.\n";
+                        return 1;
+                    }
+                    omp_set_num_threads(num_threads);
+                } catch (const std::exception& e) {
+                    std::cerr << "Error: Invalid value for --omp-threads. Must be 'default' or a positive integer.\n";
+                    return 1;
+                }
+            }
+        }
+        // If neither flag is present, OpenMP uses its default thread count.
+        // --- End of threading configuration ---
 
         auto input_path = parser.GetStringValue("input");
         auto output_path = parser.GetStringValue("output");
@@ -298,7 +345,7 @@ int main(int argc, char** argv) {
         double t0 = omp_get_wtime();
 
         // Determine the actual number of threads used in the parallel region.
-        int threads_used = 0;
+        int threads_used = 1; // Default to 1 for non-OpenMP or single-thread cases
         #pragma omp parallel
         {
             #pragma omp single
